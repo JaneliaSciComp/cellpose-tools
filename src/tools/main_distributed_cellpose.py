@@ -123,6 +123,12 @@ def _define_args():
                                metavar=('dx','dy','dz'),
                                default=None,
                                help="Cell diameter")
+    cellpose_args.add_argument('--flow3D-sigmas',
+                               dest='flow3D_sigmas',
+                               type=floattuple,
+                               metavar=('sx','sy','sz'),
+                               default=None,
+                               help="Flow3D sigmas correspond to cellpose flow3D_smooth")
     cellpose_args.add_argument('--norm-lowhigh', '--norm_lowhigh',
                                dest='norm_lowhigh',
                                nargs=2,  # Require exactly two values
@@ -367,6 +373,11 @@ def _run_segmentation(args):
                     cell_diameter = args.cell_diameter[0]
             else:
                 cell_diameter = None
+            if args.flow3D_sigmas:
+                flow3D_smooth = args.flow3D_sigmas
+            else:
+                flow3D_smooth = [0]
+
             cellpose_eval_args = {
                 'diameter': cell_diameter,
                 'resample': not args.no_resample,
@@ -380,7 +391,7 @@ def _run_segmentation(args):
                 'flow_threshold': args.flow_threshold,
                 'cellprob_threshold': args.cellprob_threshold,
                 'stitch_threshold': args.stitch_threshold,
-                'flow3D_smooth': args.flow3D_smooth,
+                'flow3D_smooth': flow3D_smooth,
                 'batch_size': args.batch_size,
             }
             input_image_array = open_array(input_image_attrs['array_storepath'], input_image_attrs['array_subpath'])

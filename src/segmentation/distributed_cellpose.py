@@ -36,6 +36,7 @@ def distributed_eval(
         blockoverlaps=(),
         mask=None,
         roi=None,
+        block_list=None,
         preprocessing_steps=[],
         cellpose_model_args={},
         normalize_args={},
@@ -125,7 +126,7 @@ def distributed_eval(
     blocksize = prepare_blocksize(image_shape, blocksize)
     blockoverlaps = prepare_overlaps(image_shape, blocksize, blockoverlaps, default_overlap=cell_diameter)
     block_indices, block_crops = get_block_crops(
-        image_shape, blocksize, blockoverlaps, mask, roi,
+        image_shape, blocksize, blockoverlaps, mask, roi, block_list=block_list,
     )
 
     if len(block_indices) == 0:
@@ -256,7 +257,7 @@ def local_eval(
         f'timeindex: {input_timeindex} '
         f'image channels {input_channels} '
     ))
-    labels = _read_preprocess_and_segment(
+    labels, _ = _read_preprocess_and_segment(
         input_image,
         input_timeindex,
         input_channels,
@@ -364,7 +365,7 @@ def _process_block(
         f'cellpose eval opts: {cellpose_eval_args}, '
         f'cellpose model opts: {cellpose_model_args}, '
     ))
-    segmentation = _read_preprocess_and_segment(
+    segmentation, _ = _read_preprocess_and_segment(
         input_zarr,
         input_timeindex,
         input_channels,
@@ -430,10 +431,13 @@ def _read_preprocess_and_segment(
     if input_channel_axis is not None and input_channels:
         block_coords_list[input_channel_axis] = input_channels
 
-    if input_timeindex is not None:
-        # this should only be set for OME images if timepoints are present
-        # and timepoints if present are the first dimension
-        block_coords_list[0] = input_timeindex
+    if input_zarr.ndim > 4:
+        if input_timeindex is not None:
+            # this should only be set for OME images if timepoints are present
+            # and timepoints if present are the first dimension
+            block_coords_list[0] = input_timeindex
+        else:
+            block_coords_list[0] = 0
 
     block_coords = tuple(block_coords_list)
     logger.info((
@@ -500,9 +504,13 @@ def _read_preprocess_and_segment(
         logger.info(f'Normalize {block_index} block, shape {image_block.shape}, coords {crop}, params: {normalize_args}')
         image_block = transforms.normalize_img(image_block, axis=channel_axis,
                                                **normalize_args)
-    logger.info(f'Eval {block_index} block, shape {image_block.shape}, coords {crop}, eval args: {cellpose_eval_args}')
+    else:
+        logger.debug(f'Skip normalize for block {block_index}')
+
     try:
-        labels = model.eval(image_block, **cellpose_eval_args)[0].astype(np.uint32)
+        logger.info(f'Eval {block_index} block, shape {image_block.shape}, coords {crop}, eval args: {cellpose_eval_args}')
+        labels, flows, _ = model.eval(image_block, **cellpose_eval_args)
+        labels = labels.astype(np.uint32)
     except Exception as e:
         logger.error((
             f'ERROR eval {image_block.shape} block {block_index} at {crop} args: {cellpose_eval_args} '
@@ -527,7 +535,7 @@ def _read_preprocess_and_segment(
         f'in the {labels.shape} image '
         f'in {end_time-start_time}s '
     ))
-    return labels
+    return labels, flows
 
 
 def _get_segmentation_model(cellpose_model_args):
@@ -819,6 +827,11 @@ def _adjacent_faces(block_indices, faces):
             try:
                 a = faces_index_lookup[block_index][2*ax + 1]
                 b = faces_index_lookup[neighbor_index][2*ax]
+                logger.debug((
+                    f'Block {block_index} on axis {ax} '
+                    f'append {2*ax+1} from {block_index} '
+                    f'and {2*ax} from {neighbor_index} '
+                ))
                 face_pairs.append(np.concatenate((a, b), axis=ax))
             except KeyError:
                 continue

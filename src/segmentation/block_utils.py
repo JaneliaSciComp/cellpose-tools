@@ -7,7 +7,7 @@ from typing import Tuple, List
 logger = logging.getLogger(__name__)
 
 
-def get_block_crops(shape, blocksize, overlaps, mask, roi):
+def get_block_crops(shape, blocksize, overlaps, mask, roi, block_list=[]):
     """
     Given a voxel grid shape, blocksize, and overlap size, construct
        tuples of slices for every block; optionally only include blocks
@@ -26,6 +26,8 @@ def get_block_crops(shape, blocksize, overlaps, mask, roi):
     indices, crops = [], []
     nblocks = get_nblocks(shape, blocksize)
     for index in np.ndindex(*nblocks):
+        if block_list and tuple(index) not in block_list:
+            continue
         start_block = blocksize * index
         stop_block = np.minimum(start_block + blocksize, shape)
         block_crop = tuple(slice(x, y) for x, y in zip(start_block, stop_block))
