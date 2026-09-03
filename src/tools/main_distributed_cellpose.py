@@ -123,12 +123,12 @@ def _define_args():
                                metavar=('dx','dy','dz'),
                                default=None,
                                help="Cell diameter")
-    cellpose_args.add_argument('--flow3D-sigmas',
+    cellpose_args.add_argument('--flow3D-sigmas', '--flow3D_sigmas',
                                dest='flow3D_sigmas',
                                type=floattuple,
                                metavar=('sx','sy','sz'),
                                default=None,
-                               help="Flow3D sigmas correspond to cellpose flow3D_smooth")
+                               help='Flow3D sigmas correspond to cellpose flow3D_smooth')
     cellpose_args.add_argument('--norm-lowhigh', '--norm_lowhigh',
                                dest='norm_lowhigh',
                                nargs=2,  # Require exactly two values
@@ -395,7 +395,10 @@ def _run_segmentation(args):
                 'batch_size': args.batch_size,
             }
             input_image_array = open_array(input_image_attrs['array_storepath'], input_image_attrs['array_subpath'])
-            labels_zarr, shard_shape = _create_output_labels_zarr(args, input_image_attrs)
+            labels_zarr, shard_shape = _create_output_labels_zarr(args, input_image_attrs,
+                                                                  normalize_args=normalize_args,
+                                                                  model_args=cellpose_model_args,
+                                                                  eval_args=cellpose_eval_args)
 
             if dask_client is not None:
                 # set the process size and the blocks overlap
@@ -502,7 +505,7 @@ def _print_version_and_exit():
     sys.exit(0)
 
 
-def _create_output_labels_zarr(args, image_attrs, labels_dtype='uint32'):
+def _create_output_labels_zarr(args, image_attrs, labels_dtype='uint32', **kvargs):
     """
     Create a zarr array with the same dimensionality as the input image,
     not necessarily the same shape but the labels zarr
@@ -537,6 +540,8 @@ def _create_output_labels_zarr(args, image_attrs, labels_dtype='uint32'):
             image_attrs.get('array_ndim'),
             ome_version=ome_version
         )
+
+    segmentation_attrs = {**ome_metadata, **kvargs}
 
     image_ndim = image_attrs['array_ndim']
     non_spatial_axes = get_non_spatial_axes(image_attrs).values()
@@ -596,7 +601,7 @@ def _create_output_labels_zarr(args, image_attrs, labels_dtype='uint32'):
         labels_dtype,
         compressor=args.compressor,
         compression_opts=args.compressor_opts,
-        parent_array_attrs=ome_metadata,
+        parent_array_attrs=segmentation_attrs,
         zarr_format=zarr_format,
         shard_shape=shard_shape,
     )
