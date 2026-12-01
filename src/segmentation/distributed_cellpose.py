@@ -816,7 +816,11 @@ def _determine_merge_relabeling(block_indices, faces, labels,
 
 
 def _adjacent_faces(block_indices, faces):
-    """Find faces which touch and pair them together in new data structure"""
+    """
+    Find faces which touch and pair them together in new data structure.
+    Returns a list of (axis, face) tuples where face is the 2-plane-thick
+    slab straddling the boundary along axis.
+    """
     face_pairs = []
     faces_index_lookup = {bi: f for bi, f in zip(block_indices, faces)}
     for block_index in block_indices:
@@ -832,7 +836,7 @@ def _adjacent_faces(block_indices, faces):
                     f'append {2*ax+1} from {block_index} '
                     f'and {2*ax} from {neighbor_index} '
                 ))
-                face_pairs.append(np.concatenate((a, b), axis=ax))
+                face_pairs.append((ax, np.concatenate((a, b), axis=ax)))
             except KeyError:
                 continue
     return face_pairs
@@ -845,12 +849,12 @@ def _block_face_adjacency_graph(faces, labels_range, label_dist_th=1.0):
     logger.info(f'Create adjacency graph for labels with a maximum range of {labels_range}')
     all_mappings = [np.empty((2, 0), dtype=np.uint32)]
     structure = scipy.ndimage.generate_binary_structure(3, 1)
-    for face in faces:
-        sl0 = tuple(slice(0, 1) if d == 2 else slice(None) for d in face.shape)
-        sl1 = tuple(slice(1, 2) if d == 2 else slice(None) for d in face.shape)
-        a = _shrink_labels(face[sl0], label_dist_th)
-        b = _shrink_labels(face[sl1], label_dist_th)
-        face = np.concatenate((a, b), axis=np.argmin(a.shape))
+    for ax, face in faces:
+        sl0 = tuple(slice(0, 1) if i == ax else slice(None) for i in range(face.ndim))
+        sl1 = tuple(slice(1, 2) if i == ax else slice(None) for i in range(face.ndim))
+        a = _shrink_labels(face[sl0], ax, label_dist_th)
+        b = _shrink_labels(face[sl1], ax, label_dist_th)
+        face = np.concatenate((a, b), axis=ax)
         mapped = _across_block_label_grouping(face, structure)
         all_mappings.append(mapped)
     i, j = np.concatenate(all_mappings, axis=1)
@@ -861,12 +865,26 @@ def _block_face_adjacency_graph(faces, labels_range, label_dist_th=1.0):
     return csr_mat
 
 
-def _shrink_labels(plane, threshold):
+def _shrink_labels(plane, axis, threshold):
     """
-    Shrink labels in plane by some distance from their boundary
+    Shrink labels in plane by some distance from their boundary.
+
+    `plane` is a single face plane with size 1 along `axis`. Only that axis
+    is dropped - in-plane dimensions may also be 1 (e.g. edge blocks that
+    are only 1 voxel wide when the image size is not a multiple of the
+    block size), so the gradient is computed only along in-plane axes that
+    have at least 2 voxels. If there is no such axis the plane is returned
+    unchanged.
     """
-    gradmag = np.linalg.norm(np.gradient(plane.squeeze()), axis=0)
-    shrunk_labels = np.copy(plane.squeeze())
+    labels = np.squeeze(plane, axis=axis)
+    grad_axes = tuple(i for i, d in enumerate(labels.shape) if d > 1)
+    if not grad_axes:
+        return np.copy(plane)
+    grads = np.gradient(labels.astype(np.float64), axis=grad_axes)
+    if len(grad_axes) == 1:
+        grads = [grads]
+    gradmag = np.sqrt(np.sum([g * g for g in grads], axis=0))
+    shrunk_labels = np.copy(labels)
     # zero the boundary of the label regions
     shrunk_labels[gradmag > 0] = 0
     distances = scipy.ndimage.distance_transform_edt(shrunk_labels)
