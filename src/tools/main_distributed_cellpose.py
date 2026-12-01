@@ -144,6 +144,17 @@ def _define_args():
                                type=float,
                                default=0,
                                help='Smooth radius used for normalization')
+    cellpose_args.add_argument('--tile-norm-blocksize', '--tile_norm_blocksize',
+                               dest='tile_norm_blocksize',
+                               type=int,
+                               default=0,
+                               help=('Compute normalization in tiles of this size (in pixels) '
+                                     'to brighten dark areas; 0 disables tile normalization'))
+    cellpose_args.add_argument('--tile-norm-smooth3D', '--tile_norm_smooth3D',
+                               dest='tile_norm_smooth3D',
+                               type=int,
+                               default=1,
+                               help='Smoothing factor across z for 3D tile normalization')
     cellpose_args.add_argument('--normalize-invert', '--normalize_invert',
                                dest='normalize_invert',
                                action='store_true',
@@ -346,9 +357,9 @@ def _run_segmentation(args):
             else:
                 z_axis = image_axes.get('z', None)
 
-            normalize_lowhigh = ((int(args.norm_lowhigh[0]), int(args.norm_lowhigh[1]))
+            normalize_lowhigh = ((float(args.norm_lowhigh[0]), float(args.norm_lowhigh[1]))
                                     if args.norm_lowhigh is not None else None)
-            normalize_percentile = ((int(args.norm_percentile[0]), int(args.norm_percentile[1]))
+            normalize_percentile = ((float(args.norm_percentile[0]), float(args.norm_percentile[1]))
                                     if args.norm_percentile is not None else None)
             cellpose_model_args = {
                 'use_gpu': args.use_gpu,
@@ -362,8 +373,8 @@ def _run_segmentation(args):
                 'norm3D': args.do_3D,
                 'sharpen_radius': args.normalize_sharpen_radius,
                 'smooth_radius': args.normalize_smooth_radius,
-                'tile_norm_blocksize': 0,
-                'tile_norm_smooth3D': 1,
+                'tile_norm_blocksize': args.tile_norm_blocksize,
+                'tile_norm_smooth3D': args.tile_norm_smooth3D,
                 'invert': args.normalize_invert,
             }
             if args.cell_diameter:
