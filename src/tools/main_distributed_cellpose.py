@@ -120,13 +120,13 @@ def _define_args():
     cellpose_args.add_argument('--cell-diameter',
                                dest='cell_diameter',
                                type=floattuple,
-                               metavar=('dx','dy','dz'),
+                               metavar='dx,dy,dz',
                                default=None,
                                help="Cell diameter")
     cellpose_args.add_argument('--flow3D-sigmas', '--flow3D_sigmas',
                                dest='flow3D_sigmas',
                                type=floattuple,
-                               metavar=('sx','sy','sz'),
+                               metavar='sx,sy,sz',
                                default=None,
                                help='Flow3D sigmas correspond to cellpose flow3D_smooth')
     cellpose_args.add_argument('--norm-lowhigh', '--norm_lowhigh',
