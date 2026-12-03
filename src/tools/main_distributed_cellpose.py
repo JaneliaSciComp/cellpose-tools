@@ -409,7 +409,8 @@ def _run_segmentation(args):
             labels_zarr, shard_shape = _create_output_labels_zarr(args, input_image_attrs,
                                                                   normalize_args=normalize_args,
                                                                   model_args=cellpose_model_args,
-                                                                  eval_args=cellpose_eval_args)
+                                                                  eval_args=cellpose_eval_args,
+                                                                  input_channels=args.input_channels)
 
             if dask_client is not None:
                 # set the process size and the blocks overlap
