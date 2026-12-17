@@ -691,7 +691,7 @@ def _merge_labels(label_block_indices, faces, boxes, all_label_ids,
         else:
             relabel_res = relabel_res and r
     logger.info(f'Relabeling final result: {relabel_res}')
-    merged_boxes = _merge_all_boxes(boxes, new_labeling[all_label_ids.astype(np.int32)])
+    merged_boxes = _merge_all_boxes(boxes, _apply_new_labeling(new_labeling, all_label_ids))
     return target_labels_zarr, merged_boxes
 
 
@@ -801,28 +801,48 @@ def _get_label_merge_info(
 def _determine_merge_relabeling(block_indices, faces, labels,
                                label_dist_th=1.0):
     """Determine boundary segment mergers, remap all label IDs to merge
-       and put all label IDs in range [1..N] for N global segments found"""
+       and put all label IDs in range [1..N] for N global segments found.
+
+    Global label ids encode the block index (e.g. 1133722154) so they are
+    very sparse - the graph is therefore built over the compacted set of
+    used labels (node i+1 <=> i-th sorted label id, node 0 = background)
+    and NOT over the [0..max_label] range, which would require tens of GB.
+
+    Returns a (2, N+1) int64 array: row 0 has the sorted original label ids
+    (starting with 0), row 1 has the corresponding new label ids.
+    Use _apply_new_labeling to relabel an array with it.
+    """
     faces = _adjacent_faces(block_indices, faces)
     logger.debug(f'Determine relabeling for {labels.shape} labels of type {labels.dtype}')
-    used_labels = labels.astype(int)
-    label_range = int(np.max(used_labels) + 1)
-    label_groups = _block_face_adjacency_graph(faces, label_range,
+    used_labels = np.unique(np.asarray(labels, dtype=np.int64))
+    used_labels = used_labels[used_labels != 0]
+    # keys[0] = 0 is the background node
+    keys = np.concatenate(([0], used_labels)).astype(np.int64)
+    nnodes = len(keys)
+    label_groups = _block_face_adjacency_graph(faces, keys,
                                                label_dist_th=label_dist_th)
     logger.debug((
         f'Build connected components for {label_groups.shape} label groups'
-        f'{label_groups}'
     ))
-    new_labeling = scipy.sparse.csgraph.connected_components(label_groups,
-                                                             directed=False)[1]
-    logger.debug(f'Initial {new_labeling.shape} connected labels:, {new_labeling}')
-    # XXX: new_labeling is returned as int32. Loses half range. Potentially a problem.
-    unused_labels = np.ones(label_range, dtype=bool)
-    unused_labels[used_labels] = 0
-    new_labeling[unused_labels] = 0
-    unique, unique_inverse = np.unique(new_labeling, return_inverse=True)
-    new_labeling = np.arange(len(unique))[unique_inverse]
-    logger.debug(f'Re-arranged {len(new_labeling)} connected labels:, {new_labeling}')
-    return new_labeling
+    components = scipy.sparse.csgraph.connected_components(label_groups,
+                                                            directed=False)[1]
+    # background stays 0; renumber the components of the labels to 1..K
+    _, compact_components = np.unique(components[1:], return_inverse=True)
+    values = np.zeros(nnodes, dtype=np.int64)
+    values[1:] = compact_components.reshape(-1) + 1
+    logger.debug(f'Merged {nnodes-1} labels into {values.max()} connected labels')
+    return np.stack((keys, values), axis=0)
+
+
+def _apply_new_labeling(new_labeling, labels):
+    """Map labels using the (2, N) lookup returned by _determine_merge_relabeling.
+    Background and label ids that are not in the lookup are mapped to 0."""
+    keys, values = new_labeling[0], new_labeling[1]
+    labels = np.asarray(labels)
+    unique, unique_inverse = np.unique(labels, return_inverse=True)
+    idx = np.clip(np.searchsorted(keys, unique), 0, len(keys) - 1)
+    mapped = np.where(keys[idx] == unique, values[idx], 0)
+    return mapped[unique_inverse.reshape(labels.shape)]
 
 
 def _adjacent_faces(block_indices, faces):
@@ -852,11 +872,14 @@ def _adjacent_faces(block_indices, faces):
     return face_pairs
 
 
-def _block_face_adjacency_graph(faces, labels_range, label_dist_th=1.0):
+def _block_face_adjacency_graph(faces, label_keys, label_dist_th=1.0):
     """
-    Shrink labels in face plane, then find which labels touch across the face boundary
+    Shrink labels in face plane, then find which labels touch across the face boundary.
+    label_keys are the sorted label ids (label_keys[0] == 0) - the graph nodes are
+    the indices into label_keys.
     """
-    logger.info(f'Create adjacency graph for labels with a maximum range of {labels_range}')
+    labels_range = len(label_keys)
+    logger.info(f'Create adjacency graph for {labels_range} labels')
     all_mappings = [np.empty((2, 0), dtype=np.uint32)]
     structure = scipy.ndimage.generate_binary_structure(3, 1)
     for ax, face in faces:
@@ -867,7 +890,14 @@ def _block_face_adjacency_graph(faces, labels_range, label_dist_th=1.0):
         face = np.concatenate((a, b), axis=ax)
         mapped = _across_block_label_grouping(face, structure)
         all_mappings.append(mapped)
-    i, j = np.concatenate(all_mappings, axis=1)
+    i, j = np.concatenate(all_mappings, axis=1).astype(np.int64)
+    # convert label ids to node indices; drop pairs with unknown labels
+    ii = np.clip(np.searchsorted(label_keys, i), 0, labels_range - 1)
+    jj = np.clip(np.searchsorted(label_keys, j), 0, labels_range - 1)
+    known = (label_keys[ii] == i) & (label_keys[jj] == j)
+    if not np.all(known):
+        logger.warning(f'Ignore {np.count_nonzero(~known)} label pairs with labels not found in the label list')
+    i, j = ii[known], jj[known]
     v = np.ones_like(i)
     csr_mat = scipy.sparse.coo_matrix((v, (i, j)),
                                       shape=(labels_range,labels_range)).tocsr()
@@ -961,14 +991,17 @@ def _across_block_label_grouping(face, structure):
 def _merge_all_boxes(boxes, box_ids):
     """Merge all boxes that map to the same box_ids"""
     merged_boxes = []
-    boxes_array = np.array(boxes, dtype=object)
-    for iii in np.unique(box_ids):
-        merge_indices = np.argwhere(box_ids == iii).squeeze()
-        if merge_indices.shape:
-            merged_box = _merge_boxes(boxes_array[merge_indices])
-        else:
-            merged_box = boxes_array[merge_indices]
-        merged_boxes.append(merged_box)
+    box_ids = np.asarray(box_ids)
+    if len(box_ids) == 0:
+        return merged_boxes
+    # group the boxes by id using a stable sort - O(n log n) instead of O(n * nlabels)
+    order = np.argsort(box_ids, kind='stable')
+    sorted_ids = box_ids[order]
+    group_starts = np.flatnonzero(np.r_[True, sorted_ids[1:] != sorted_ids[:-1]])
+    group_ends = np.r_[group_starts[1:], len(sorted_ids)]
+    for start, end in zip(group_starts, group_ends):
+        group = [boxes[k] for k in order[start:end]]
+        merged_boxes.append(_merge_boxes(group) if len(group) > 1 else group[0])
     return merged_boxes
 
 
@@ -1001,6 +1034,6 @@ def _relabel_block(block_coords, new_labeling=None,
         logger.info(f'Relabel block: {block_coords}')
         block = source[block_coords]
         new_labeling_array = np.load(new_labeling)
-        logger.info(f'Apply {len(new_labeling_array)} labels to a block of shape {block.shape} at {block_coords}')
-        target[block_coords] = new_labeling_array[block]
+        logger.info(f'Apply {new_labeling_array.shape[-1]} labels to a block of shape {block.shape} at {block_coords}')
+        target[block_coords] = _apply_new_labeling(new_labeling_array, block).astype(target.dtype)
         return True
