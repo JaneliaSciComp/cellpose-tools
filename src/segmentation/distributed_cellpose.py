@@ -582,7 +582,17 @@ def _bounding_boxes_in_global_coordinates(segmentation, crop):
     bounding boxes (tuples of slices) are super useful later
     best to compute them now while things are distributed
     """
-    boxes = scipy.ndimage.find_objects(segmentation)
+    # find_objects allocates O(max_label) memory (an array of max_label*2*ndim
+    # intp values plus a max_label long list), and global segment ids are of the
+    # form <block_index><5 digits> (e.g. 515000007), which requires tens of GB.
+    # Relabel to compact sorted ids first - the order of the boxes is preserved
+    # (sorted by label id) because np.unique returns the labels in sorted order.
+    unique_labels, compact_labels = np.unique(segmentation, return_inverse=True)
+    compact_labels = compact_labels.reshape(segmentation.shape)
+    if len(unique_labels) == 0 or unique_labels[0] != 0:
+        # no background present - shift so that the smallest label is not treated as background
+        compact_labels += 1
+    boxes = scipy.ndimage.find_objects(compact_labels)
     boxes = [b for b in boxes if b is not None]
 
     def _translate(a, b):
